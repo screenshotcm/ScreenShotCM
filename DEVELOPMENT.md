@@ -109,7 +109,7 @@ en automático, del idioma de Windows.
 
 ## Rendimiento y memoria
 
-| | ScreenShotCM 0.4.14 |
+| | ScreenShotCM 0.4.15 |
 |---|---|
 | Instalador | 504 KB |
 | Programa | un solo `.exe` de 960 KB, sin DLL propias |

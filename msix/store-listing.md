@@ -85,9 +85,9 @@ portapapeles, editor de imágenes, productividad
 
 **Novedades de esta versión**:
 
-> Ya no se abre la ventana de Ajustes al iniciar sesión cuando Windows arranca
-> la app dos veces (por ejemplo, con la versión MSI y la de la Store instaladas
-> a la vez). La carpeta de capturas por defecto queda en tu equipo.
+> Los atajos de captura funcionan también con la ventana de Ajustes abierta,
+> así que ahora se puede capturar. Ya no se abre Ajustes al iniciar sesión
+> cuando Windows arranca la app dos veces.
 
 ---
 
@@ -156,6 +156,6 @@ image editor, productivity
 
 **What's new in this version**:
 
-> The Settings window no longer opens at sign-in when Windows starts the app
-> twice (for example with the MSI and the Store copy installed side by side).
-> The default captures folder stays on your PC.
+> The capture shortcuts now work with the Settings window open too, so it can
+> be captured. Settings no longer opens at sign-in when Windows starts the app
+> twice.

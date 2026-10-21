@@ -1,7 +1,8 @@
 //! The settings window: native, themed controls (Common Controls 6 through
 //! the manifest), laid out in sections. A
 //! shortcut field records the keys pressed into it — PrintScreen included,
-//! which is why the global hotkeys are released while the window is open.
+//! which is why the global hotkeys are released while that field has the
+//! keyboard (and only then: the settings themselves can be captured).
 
 use std::cell::RefCell;
 use std::path::PathBuf;
@@ -142,12 +143,16 @@ struct Window {
 
 thread_local! {
     static WINDOW: RefCell<Option<Window>> = const { RefCell::new(None) };
+    /// A shortcut field has the keyboard: the global hotkeys are released,
+    /// so the field can record keys like Print Screen.
+    static RECORDING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
-/// Whether the settings are open — and so the global hotkeys released,
-/// for its shortcut fields to record keys like Print Screen.
-pub fn is_open() -> bool {
-    WINDOW.with(|w| w.try_borrow().map(|w| w.is_some()).unwrap_or(true))
+/// Whether a shortcut field is recording, with the global hotkeys released.
+/// Only then: released for as long as the window was open, the hotkeys
+/// could not capture the settings themselves, nor anything else meanwhile.
+pub fn is_recording() -> bool {
+    RECORDING.with(|r| r.get())
 }
 
 pub fn open() {
@@ -227,9 +232,6 @@ fn create() -> Result<(), String> {
         let px = |v: f32| (v * s).round() as i32;
         let font = crate::util::ui_font(-px(15.0), FW_NORMAL);
         let bold = crate::util::ui_font(-px(15.0), FW_SEMIBOLD);
-
-        // While the window is open, keys go to the shortcut fields.
-        hotkeys::unregister_all(agent::hwnd());
 
         let settings = agent::settings();
         let mut headings = Vec::new();
@@ -1280,7 +1282,17 @@ extern "system" fn hotkey_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPA
                 let _ = SetFocus(Some(hwnd));
                 LRESULT(0)
             }
-            WM_SETFOCUS | WM_KILLFOCUS => {
+            // Keys go to the field only while it has the keyboard: the
+            // hotkeys are released then and come back as it loses it.
+            WM_SETFOCUS => {
+                RECORDING.with(|r| r.set(true));
+                hotkeys::unregister_all(agent::hwnd());
+                let _ = InvalidateRect(Some(hwnd), None, true);
+                LRESULT(0)
+            }
+            WM_KILLFOCUS => {
+                RECORDING.with(|r| r.set(false));
+                agent::reregister_hotkeys();
                 let _ = InvalidateRect(Some(hwnd), None, true);
                 LRESULT(0)
             }

@@ -166,8 +166,8 @@ pub fn replace_settings(settings: Settings) {
     with(|a| a.settings = settings);
 }
 
-/// After the settings window, which releases the hotkeys while it records
-/// new ones.
+/// After a shortcut field of the settings, which releases the hotkeys while
+/// it records new ones, and after the settings close.
 pub fn reregister_hotkeys() {
     register_hotkeys();
 }
@@ -239,10 +239,9 @@ pub fn dispatch(command: Command) {
         Command::ReloadSettings => {
             let fresh = Settings::load();
             replace_settings(fresh);
-            // With the settings open the hotkeys stay released (a field may
-            // be recording Print Screen); the window registers them as it
-            // closes.
-            if !crate::settingswin::is_open() {
+            // While a shortcut field records a key the hotkeys stay
+            // released; the field registers them as it loses the keyboard.
+            if !crate::settingswin::is_recording() {
                 register_hotkeys();
             }
             notify(
