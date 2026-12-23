@@ -11,7 +11,7 @@ publish = false
 # directly. Fewer crates is less weight, less memory and fewer licences.
 # windows: MIT OR Apache-2.0.
 [dependencies.windows]
-version = "0.62.2"
+version = "0.101.0"
 features = [
     "ApplicationModel",
     "Foundation",
