@@ -60,6 +60,7 @@ pub fn run(command: Command) {
                 finish_from_frame(rect, frame, true)
             }),
         },
+        Command::CaptureScrolling if let Some(r) = test_area() => crate::scroll::start(r),
         Command::CaptureScrolling => select(Mode::Area, &s, |rect, _frame| {
             // The page is read live from here on: the frozen frame only
             // served to choose the area.
@@ -95,6 +96,17 @@ pub fn run(command: Command) {
             true,
         );
     }
+}
+
+/// A debug build started with `SCM_SCROLL_AREA=x,y,w,h` takes that area for
+/// a scrolling capture instead of asking for one, so a test can drive it.
+fn test_area() -> Option<Rect> {
+    if !cfg!(debug_assertions) {
+        return None;
+    }
+    let v = std::env::var("SCM_SCROLL_AREA").ok()?;
+    let n: Vec<i32> = v.split(',').filter_map(|p| p.trim().parse().ok()).collect();
+    (n.len() == 4).then(|| Rect::new(n[0], n[1], n[2], n[3]))
 }
 
 fn select(

@@ -28,6 +28,18 @@ pub fn lparam_point(lparam: isize) -> (i32, i32) {
     (x, y)
 }
 
+/// A wheel message's turn, in notches, and the keys it says were held.
+/// The turn is not always one notch: a fast spin arrives merged into fewer,
+/// larger messages, and a fine wheel in fractions of one; counting messages
+/// made a quick spin zoom by one step instead of four. The keys come from
+/// the message, not the keyboard's state, which a window without the focus
+/// does not see change.
+pub fn wheel(wparam: usize) -> (f32, bool, bool) {
+    // MK_SHIFT and MK_CONTROL in the low word.
+    let notches = ((wparam >> 16) & 0xFFFF) as u16 as i16 as f32 / 120.0;
+    (notches, wparam & 0x0008 != 0, wparam & 0x0004 != 0)
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub struct Rect {
     pub x: i32,
@@ -177,6 +189,16 @@ mod tests {
         // A monitor left of the primary one has negative x.
         let lp = ((-5i32 as u16 as isize) << 16) | (-300i32 as u16 as isize);
         assert_eq!(lparam_point(lp), (-300, -5));
+    }
+
+    #[test]
+    fn a_merged_spin_turns_as_far_as_its_notches() {
+        let msg = |delta: i16, keys: usize| ((delta as u16 as usize) << 16) | keys;
+        assert_eq!(wheel(msg(480, 0x0008)), (4.0, true, false));
+        assert_eq!(wheel(msg(-30, 0x0004)), (-0.25, false, true));
+        // Four notches at once zoom as far as four one at a time.
+        let (n, ..) = wheel(msg(480, 0));
+        assert!((1.15f32.powf(n) - 1.15f32.powi(4)).abs() < 1e-5);
     }
 
     #[test]

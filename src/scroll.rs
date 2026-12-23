@@ -6,8 +6,19 @@
 //! image. All three are excluded from capture, so none of them can end up
 //! in the picture, and the border and the preview let clicks and the wheel
 //! through to the page.
+//!
+//! The wheel turned over the area is paced. A fast spin moves the content
+//! further between two reads than the area is tall, and the image cannot
+//! tell how far it went: it stopped half-way, for good. So while the session
+//! lasts a mouse hook takes the downward wheel over the area, and each read
+//! plays it back one step at a time, once the content has followed the last
+//! step. The page arrives where the user turned it, a moment later, whole.
+//! The hook has a thread of its own that does nothing else: on the thread
+//! that reads, a slow read made Windows pass the wheel on without it.
 
 use std::cell::RefCell;
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicI32, Ordering};
 
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM};
 use windows::Win32::Graphics::Direct2D::{D2D1_ROUNDED_RECT, ID2D1Factory};
@@ -15,16 +26,20 @@ use windows::Win32::Graphics::DirectWrite::{
     DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_PARAGRAPH_ALIGNMENT_CENTER, DWRITE_TEXT_ALIGNMENT_CENTER,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::System::Threading::GetCurrentThreadId;
 use windows::Win32::UI::Controls::WM_MOUSELEAVE;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    HOT_KEY_MODIFIERS, INPUT, INPUT_0, INPUT_MOUSE, MOUSEEVENTF_WHEEL, MOUSEINPUT, RegisterHotKey,
-    ReleaseCapture, SendInput, SetCapture, UnregisterHotKey, VK_ESCAPE, VK_RETURN,
+    GetAsyncKeyState, HOT_KEY_MODIFIERS, INPUT, INPUT_0, INPUT_MOUSE, MOUSEEVENTF_WHEEL,
+    MOUSEINPUT, RegisterHotKey, ReleaseCapture, SendInput, SetCapture, UnregisterHotKey,
+    VK_CONTROL, VK_ESCAPE, VK_MENU, VK_RETURN, VK_SHIFT,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DestroyWindow, GetCursorPos, HTCLIENT, KillTimer,
-    MA_NOACTIVATE, RegisterClassExW, SW_SHOWNOACTIVATE, SetCursorPos, SetTimer, ShowWindow,
-    WM_HOTKEY, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_SETCURSOR,
-    WM_TIMER, WNDCLASSEXW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
+    CallNextHookEx, CreateWindowExW, DefWindowProcW, DestroyWindow, GetCursorPos, GetMessageW,
+    HC_ACTION, HTCLIENT, KillTimer, MA_NOACTIVATE, MSG, MSLLHOOKSTRUCT, PM_NOREMOVE, PeekMessageW,
+    PostThreadMessageW, RegisterClassExW, SW_SHOWNOACTIVATE, SetCursorPos, SetTimer,
+    SetWindowsHookExW, ShowWindow, UnhookWindowsHookEx, WH_MOUSE_LL, WM_HOTKEY, WM_LBUTTONDOWN,
+    WM_LBUTTONUP, WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_QUIT, WM_SETCURSOR, WM_TIMER,
+    WNDCLASSEXW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
     WS_EX_TRANSPARENT, WS_POPUP,
 };
 use windows::core::{PCWSTR, w};
@@ -39,19 +54,31 @@ use crate::{capture, log};
 const BAR_CLASS: PCWSTR = w!("ScreenShotCM.Scroll");
 const PANE_CLASS: PCWSTR = w!("ScreenShotCM.ScrollPane");
 const TICK: usize = 1;
-/// How often the area is read: fast enough that a wheel notch moves the
-/// content less than the area's height between two reads.
-const TICK_MS: u32 = 60;
-/// Auto-scroll sends one wheel notch every this many reads, so a smooth
-/// scroll has settled before the next.
-const NOTCH_EVERY: u32 = 3;
+/// How often the area is read. A read of a large area costs about 15 ms
+/// (the copy and the match), and the wheel is played back one step per
+/// settled read, so this is also how fast the page can be followed.
+const TICK_MS: u32 = 40;
+/// A wheel notch, in the wheel's units.
+const NOTCH: i32 = 120;
+/// The smallest step played back, when a whole notch moves the content too
+/// far for a short area.
+const MIN_STEP: i32 = 30;
+/// The most wheel kept to play back: forty notches turned ahead.
+const MAX_OWED: i32 = 40 * NOTCH;
+/// Marks the wheel this module sends, so that its own hook lets it through.
+const OURS: usize = 0x5343_4D57;
+/// A step that never settles (an animation under the area) stops being
+/// waited for after this many reads, about a second.
+const SETTLE_READS: u32 = 1000 / TICK_MS;
+/// Reads in a row that must miss before the page counts as out of reach.
+const LOST_FOR: u32 = 3;
 /// Auto-scroll stops at the end of the page: this many reads with nothing new.
-const END_AFTER: u32 = 20;
+const END_AFTER: u32 = 1200 / TICK_MS;
 /// An area narrower or shorter than this is captured as it is: a few rows
 /// cannot show how far the content moved.
 const MIN_SIDE: i32 = 64;
 /// Reads in a row that may fail (about three seconds) before the session ends.
-const GIVE_UP_AFTER: u32 = 50;
+const GIVE_UP_AFTER: u32 = 3000 / TICK_MS;
 const HK_DONE: i32 = 0x5C01;
 const HK_CANCEL: i32 = 0x5C02;
 
@@ -78,6 +105,16 @@ impl Drop for Pane {
     }
 }
 
+/// A step of wheel played back, until the content has followed it.
+#[derive(Clone, Copy)]
+struct Sent {
+    units: i32,
+    /// The image's height when it was sent.
+    rows: usize,
+    /// The read it was sent at.
+    read: u32,
+}
+
 struct Session {
     area: Rect,
     s: f32,
@@ -98,6 +135,17 @@ struct Session {
     hovering: bool,
     /// Where the pointer was before auto-scroll moved it over the area.
     home: Option<POINT>,
+    /// The hook that takes the wheel over the area; `None` if Windows
+    /// refused it, and the wheel then goes straight to the page as before.
+    wheel: Option<WheelHook>,
+    /// The step played back at a time: a notch, halved while one moves the
+    /// content further than a read can follow.
+    step: i32,
+    sent: Option<Sent>,
+    /// How many rows a notch moved the content, the last time it settled.
+    per_notch: usize,
+    /// Reads in a row that did not continue the image.
+    lost_run: u32,
 }
 
 thread_local! {
@@ -185,6 +233,11 @@ pub fn start(area: Rect) -> Result<(), String> {
         pressed: None,
         hovering: false,
         home: None,
+        wheel: None,
+        step: NOTCH,
+        sent: None,
+        per_notch: 0,
+        lost_run: 0,
     };
     let bar_hwnd = session.bar.hwnd;
     SESSION.with(|c| *c.borrow_mut() = Some(session));
@@ -205,6 +258,10 @@ pub fn start(area: Rect) -> Result<(), String> {
         );
         SetTimer(Some(bar_hwnd), TICK, TICK_MS, None);
     }
+    with(|s| match WheelHook::start(s.area, bar_rect(s)) {
+        Ok(hook) => s.wheel = Some(hook),
+        Err(e) => log::error(&format!("scrolling capture: wheel not paced: {e}")),
+    });
     with(|s| {
         render_frame(s);
         render_bar(s);
@@ -478,7 +535,8 @@ fn tick() {
             }
         };
         let was_lost = s.lost;
-        match s.stitcher.push(&frame) {
+        let step = s.stitcher.push(&frame);
+        match step {
             Step::Added(_) => {
                 s.counts.0 += 1;
                 s.idle = 0;
@@ -508,17 +566,15 @@ fn tick() {
                 return;
             }
         }
+        let mut cursor = POINT::default();
+        unsafe {
+            let _ = GetCursorPos(&mut cursor);
+        }
         if s.auto {
-            let mut cursor = POINT::default();
-            unsafe {
-                let _ = GetCursorPos(&mut cursor);
-            }
-            // The wheel goes to the window under the pointer: send it only
-            // while the pointer is over the area.
+            // The wheel goes to the window under the pointer: auto-scroll
+            // runs only while the pointer is over the area.
             if scrolls(s, cursor) {
-                if s.reads % NOTCH_EVERY == 0 {
-                    wheel_down();
-                }
+                OWED.fetch_max(s.step, Ordering::Relaxed);
                 if s.idle >= END_AFTER {
                     end = true;
                 }
@@ -526,19 +582,97 @@ fn tick() {
                 s.idle = 0;
             }
         }
+        pace(s, step, cursor);
     });
     if end {
         finish(true);
     }
 }
 
-fn wheel_down() {
+/// Plays back the next step of the wheel owed, once the content has
+/// followed the last one: it stood still again, or most of a notch has
+/// arrived and the rest of it with the next one still fits the area.
+fn pace(s: &mut Session, step: Step, cursor: POINT) {
+    let rows = s.stitcher.rows();
+    // A read can miss once in the middle of a smooth scroll, and the next
+    // ones match again: only a loss that lasts says the page went out of
+    // reach, or changed in place.
+    s.lost_run = if step == Step::Lost {
+        s.lost_run + 1
+    } else {
+        0
+    };
+    let lasting = s.lost_run >= LOST_FOR;
+    if let Some(sent) = s.sent {
+        let moved = rows - sent.rows;
+        let expected = s.per_notch * sent.units as usize / NOTCH as usize;
+        // What can move between two reads and still be matched.
+        let reach = s.area.h as usize * 3 / 4;
+        match step {
+            Step::Same => {
+                if moved > 0 {
+                    s.per_notch = moved * NOTCH as usize / sent.units as usize;
+                }
+                s.sent = None;
+            }
+            // The step jumped further than the area can follow, at once:
+            // undone, and the next ones smaller.
+            Step::Lost if lasting && moved == 0 && s.step > MIN_STEP => {
+                wheel(sent.units);
+                OWED.fetch_add(sent.units, Ordering::Relaxed);
+                s.step = (s.step / 2).max(MIN_STEP);
+                s.sent = None;
+                s.lost_run = 0;
+                return;
+            }
+            Step::Added(_)
+                if expected > 0
+                    && moved * 10 >= expected * 7
+                    && expected + s.per_notch * s.step as usize / NOTCH as usize <= reach =>
+            {
+                s.sent = None;
+            }
+            _ => {}
+        }
+        if s.sent
+            .is_some_and(|sent| s.reads - sent.read >= SETTLE_READS)
+        {
+            s.sent = None;
+        }
+    }
+    if step == Step::Lost {
+        // Something changed in place, or the page was moved another way:
+        // what the user turned is not played on top of it.
+        if lasting && !s.auto {
+            OWED.store(0, Ordering::Relaxed);
+        }
+        return;
+    }
+    let owed = OWED.load(Ordering::Relaxed);
+    if s.sent.is_none() && owed > 0 && scrolls(s, cursor) {
+        let units = owed.min(s.step);
+        wheel(-units);
+        // The hook may have added to it, or dropped it, meanwhile.
+        let _ = OWED.try_update(Ordering::Relaxed, Ordering::Relaxed, |o| {
+            Some((o - units).max(0))
+        });
+        s.sent = Some(Sent {
+            units,
+            rows,
+            read: s.reads,
+        });
+    }
+}
+
+/// Turns the wheel under the pointer: positive up, negative down.
+fn wheel(delta: i32) {
     let input = INPUT {
         r#type: INPUT_MOUSE,
         Anonymous: INPUT_0 {
             mi: MOUSEINPUT {
-                mouseData: (-120i32) as u32,
+                mouseData: delta as u32,
                 dwFlags: MOUSEEVENTF_WHEEL,
+                dwExtraInfo: OURS,
                 ..Default::default()
             },
         },
@@ -546,6 +680,113 @@ fn wheel_down() {
     unsafe {
         SendInput(&[input], size_of::<INPUT>() as i32);
     }
+}
+
+/// Wheel owed to the page, downwards, in wheel units: added by the hook's
+/// thread, played back by the reads.
+static OWED: AtomicI32 = AtomicI32::new(0);
+/// Where the hook takes the wheel: the area, and the bar where it sits
+/// inside it.
+static WHEEL_AREA: Mutex<Option<(Rect, Rect)>> = Mutex::new(None);
+
+/// The wheel hook and its thread, for as long as the session lasts.
+struct WheelHook {
+    thread: u32,
+    join: Option<std::thread::JoinHandle<()>>,
+}
+
+impl WheelHook {
+    fn start(area: Rect, bar: Rect) -> Result<Self, String> {
+        if let Ok(mut a) = WHEEL_AREA.lock() {
+            *a = Some((area, bar));
+        }
+        OWED.store(0, Ordering::Relaxed);
+        let (tx, rx) = std::sync::mpsc::channel();
+        let join = std::thread::spawn(move || unsafe {
+            let instance = GetModuleHandleW(None).ok();
+            let hook =
+                SetWindowsHookExW(WH_MOUSE_LL, Some(wheel_hook), instance.map(Into::into), 0);
+            // The queue exists before anyone may post the quit to it.
+            let mut msg = MSG::default();
+            let _ = PeekMessageW(&mut msg, None, 0, 0, PM_NOREMOVE);
+            let hook = match hook {
+                Ok(h) => {
+                    let _ = tx.send(Ok(GetCurrentThreadId()));
+                    h
+                }
+                Err(e) => {
+                    let _ = tx.send(Err(e.to_string()));
+                    return;
+                }
+            };
+            // The hook is called from inside this wait.
+            while GetMessageW(&mut msg, None, 0, 0).0 > 0 {}
+            let _ = UnhookWindowsHookEx(hook);
+        });
+        match rx.recv() {
+            Ok(Ok(thread)) => Ok(Self {
+                thread,
+                join: Some(join),
+            }),
+            Ok(Err(e)) => Err(e),
+            Err(_) => Err("wheel thread".into()),
+        }
+    }
+}
+
+impl Drop for WheelHook {
+    fn drop(&mut self) {
+        unsafe {
+            let _ = PostThreadMessageW(self.thread, WM_QUIT, WPARAM(0), LPARAM(0));
+        }
+        if let Some(join) = self.join.take() {
+            let _ = join.join();
+        }
+        if let Ok(mut a) = WHEEL_AREA.lock() {
+            *a = None;
+        }
+        OWED.store(0, Ordering::Relaxed);
+    }
+}
+
+/// Takes the user's downward wheel over the area, to be played back by
+/// `pace`. Our own wheel, the wheel elsewhere, upwards, or with Ctrl, Shift
+/// or Alt (zoom, sideways) goes on as it came; turning up drops what is owed.
+unsafe extern "system" fn wheel_hook(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+    if code == HC_ACTION as i32 && wparam.0 as u32 == WM_MOUSEWHEEL {
+        // SAFETY: for WM_MOUSEWHEEL, a low-level mouse hook's lparam points
+        // at its MSLLHOOKSTRUCT.
+        let info = unsafe { &*(lparam.0 as *const MSLLHOOKSTRUCT) };
+        let delta = (info.mouseData >> 16) as u16 as i16 as i32;
+        if info.dwExtraInfo != OURS && !modified() && take_wheel(info.pt, delta) {
+            return LRESULT(1);
+        }
+    }
+    unsafe { CallNextHookEx(None, code, wparam, lparam) }
+}
+
+fn modified() -> bool {
+    [VK_CONTROL, VK_SHIFT, VK_MENU]
+        .iter()
+        .any(|k| unsafe { GetAsyncKeyState(k.0 as i32) } < 0)
+}
+
+/// Whether the wheel turned at `p` by `delta` is kept back for the page.
+fn take_wheel(p: POINT, delta: i32) -> bool {
+    let Some((area, bar)) = WHEEL_AREA.lock().ok().and_then(|a| *a) else {
+        return false;
+    };
+    if !area.contains(p.x, p.y) || bar.contains(p.x, p.y) {
+        return false;
+    }
+    if delta >= 0 {
+        OWED.store(0, Ordering::Relaxed);
+        return false;
+    }
+    let _ = OWED.try_update(Ordering::Relaxed, Ordering::Relaxed, |o| {
+        Some((o - delta).min(MAX_OWED))
+    });
+    true
 }
 
 /// The bar's rectangle on the screen.
@@ -579,6 +820,9 @@ fn toggle_auto() {
     with(|s| {
         s.auto = !s.auto;
         s.idle = 0;
+        if !s.auto {
+            OWED.store(0, Ordering::Relaxed);
+        }
         if s.auto {
             let mut cursor = POINT::default();
             unsafe {

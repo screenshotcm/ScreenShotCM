@@ -98,6 +98,9 @@ un archivo guardado puede volver a abrirse (20 000 px y 100 megapíxeles).
 - Con `SCM_STARTUP_GRACE_SECS=N`, una compilación de depuración acorta los
   120 s durante los que un segundo arranque sin argumentos se ignora (el
   inicio de sesión lanzando la app dos veces), para probar ese caso.
+- Con `SCM_SCROLL_AREA=x,y,w,h` (píxeles de pantalla), una compilación de
+  depuración hace la captura con desplazamiento de esa área sin pedirla, para
+  poder probarla con una rueda simulada.
 - `cargo test icon_sheet -- --ignored` dibuja todos los iconos en claro y
   oscuro, a tamaño real y ampliados, en `SCM_ICON_SHEET` (o en `%TEMP%`).
 
@@ -109,7 +112,7 @@ en automático, del idioma de Windows.
 
 ## Rendimiento y memoria
 
-| | ScreenShotCM 0.4.15 |
+| | ScreenShotCM 0.4.16 |
 |---|---|
 | Instalador | 504 KB |
 | Programa | un solo `.exe` de 960 KB, sin DLL propias |

@@ -85,9 +85,10 @@ portapapeles, editor de imágenes, productividad
 
 **Novedades de esta versión**:
 
-> Los atajos de captura funcionan también con la ventana de Ajustes abierta,
-> así que ahora se puede capturar. Ya no se abre Ajustes al iniciar sesión
-> cuando Windows arranca la app dos veces.
+> La captura con desplazamiento ya no se corta si giras la rueda rápido: la
+> página se sigue paso a paso hasta donde la giraste. «Desplazar solo» va casi
+> el doble de rápido. El zoom con Ctrl+rueda, en el editor y en las capturas
+> fijadas, avanza todo lo que giras.
 
 ---
 
@@ -156,6 +157,7 @@ image editor, productivity
 
 **What's new in this version**:
 
-> The capture shortcuts now work with the Settings window open too, so it can
-> be captured. Settings no longer opens at sign-in when Windows starts the app
-> twice.
+> Scrolling capture no longer stops half-way when you spin the wheel fast:
+> the page is followed step by step to where you turned it. Auto-scroll is
+> almost twice as fast. Ctrl+wheel zoom, in the editor and on pinned captures,
+> goes as far as you turn.

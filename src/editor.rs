@@ -4339,12 +4339,13 @@ impl Editor {
         self.pan = (self.pan.0 + p.0 - after.0, self.pan.1 + p.1 - after.1);
     }
 
-    fn on_wheel(&mut self, delta: i16, p: (f32, f32)) {
-        if ctrl() {
-            self.zoom_about(if delta > 0 { 1.15 } else { 1.0 / 1.15 }, p);
+    fn on_wheel(&mut self, wparam: usize, p: (f32, f32)) {
+        let (notches, with_ctrl, with_shift) = crate::util::wheel(wparam);
+        if with_ctrl || ctrl() {
+            self.zoom_about(1.15f32.powf(notches), p);
         } else {
-            let step = delta as f32 / 120.0 * 60.0 * self.s;
-            if shift() {
+            let step = notches * 60.0 * self.s;
+            if with_shift || shift() {
                 self.pan.0 += step;
             } else {
                 self.pan.1 += step;
@@ -4555,11 +4556,10 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
                 LRESULT(0)
             }
             WM_MOUSEWHEEL => {
-                let delta = ((wparam.0 >> 16) & 0xFFFF) as u16 as i16;
                 let (x, y) = lparam_point(lparam.0);
                 let mut pt = POINT { x, y };
                 let _ = ScreenToClient(hwnd, &mut pt);
-                with(hwnd, |ed| ed.on_wheel(delta, (pt.x as f32, pt.y as f32)));
+                with(hwnd, |ed| ed.on_wheel(wparam.0, (pt.x as f32, pt.y as f32)));
                 invalidate(hwnd);
                 LRESULT(0)
             }

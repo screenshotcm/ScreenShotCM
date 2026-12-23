@@ -453,11 +453,10 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
                 LRESULT(0)
             }
             WM_MOUSEWHEEL => {
-                let delta = ((wparam.0 >> 16) & 0xFFFF) as u16 as i16;
-                let up = delta > 0;
-                if GetKeyState(VK_CONTROL.0 as i32) < 0 {
+                let (notches, with_ctrl, _) = crate::util::wheel(wparam.0);
+                if with_ctrl || GetKeyState(VK_CONTROL.0 as i32) < 0 {
                     adjust(hwnd, |p| {
-                        p.opacity = (p.opacity + if up { 0.1 } else { -0.1 }).clamp(0.2, 1.0)
+                        p.opacity = (p.opacity + 0.1 * notches).clamp(0.2, 1.0)
                     });
                     redraw(hwnd, None);
                 } else {
@@ -472,8 +471,7 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
                         // 10 % floor made the wheel *grow* it.
                         let short = p.image.width.min(p.image.height).max(1) as f32;
                         let floor = (24.0 / short).min(1.0);
-                        p.zoom = (p.zoom * if up { 1.1 } else { 1.0 / 1.1 })
-                            .clamp(floor.min(p.zoom), 5.0);
+                        p.zoom = (p.zoom * 1.1f32.powf(notches)).clamp(floor.min(p.zoom), 5.0);
                         size = p.size();
                     });
                     redraw(hwnd, Some((cx - size.0 / 2, cy - size.1 / 2)));
